@@ -331,6 +331,10 @@ const FinancialControl: React.FC = () => {
 
   const newAttendanceSectionRef = useRef<HTMLDivElement>(null);
 
+  // Mês exibido em "Pagamentos Realizados": "YYYY-MM", "all" (todos) ou null (automático).
+  const [paymentsMonth, setPaymentsMonth] = useState<string | "all" | null>(null);
+  const completedPaymentsSectionRef = useRef<HTMLDivElement>(null);
+
   const scrollToNewAttendance = () => {
     setActiveTab("new");
     newAttendanceSectionRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1474,6 +1478,25 @@ const FinancialControl: React.FC = () => {
   ]);
 
   const totalCompletedCount = completedEntries.length;
+
+  // Mês efetivo da lista: automático = mês mais recente do faturamento
+  // (ou todos, quando a tela está filtrada por paciente ou não há meses).
+  const latestMonthYear = monthlyRevenue.length > 0 ? monthlyRevenue[monthlyRevenue.length - 1].monthYear : null;
+  const activePaymentsMonth: string =
+    paymentsMonth ?? (urlPatientId || !latestMonthYear ? "all" : latestMonthYear);
+
+  const visibleCompletedEntries = useMemo(() => {
+    if (activePaymentsMonth === "all") return completedEntries;
+    return completedEntries.filter((entry) => toBrDateISO(entry.date).slice(0, 7) === activePaymentsMonth);
+  }, [completedEntries, activePaymentsMonth]);
+
+  const activePaymentsMonthLabel =
+    monthlyRevenue.find((m) => m.monthYear === activePaymentsMonth)?.month ?? activePaymentsMonth;
+
+  const selectPaymentsMonth = (monthYear: string) => {
+    setPaymentsMonth(monthYear);
+    completedPaymentsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   // Métricas do dashboard: Bruto / Taxas / Líquido (realizado e previsto)
   const { paidGross, paidFees, paidNet } = useMemo(() => {
@@ -2900,8 +2923,25 @@ const FinancialControl: React.FC = () => {
                     {monthlyRevenue.map((item, index) => {
                       const value = monthlyRevenueMode === "gross" ? item.grossTotal : item.netTotal;
                       const percentage = getMaxRevenue() > 0 ? (value / getMaxRevenue()) * 100 : 0;
+                      const isSelectedMonth = activePaymentsMonth === item.monthYear;
                       return (
-                        <div key={index} className="glass-card p-4 border border-white/10">
+                        <div
+                          key={index}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={isSelectedMonth}
+                          aria-label={`Ver pagamentos realizados de ${item.month}`}
+                          onClick={() => selectPaymentsMonth(item.monthYear)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              selectPaymentsMonth(item.monthYear);
+                            }
+                          }}
+                          className={`glass-card p-4 border cursor-pointer min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                            isSelectedMonth ? "border-cyan-400/70 ring-2 ring-cyan-400/60" : "border-white/10"
+                          }`}
+                        >
                           <div className="flex justify-between items-center mb-2">
                             <span className="font-medium text-white">{item.month}</span>
                             <span className="font-bold text-green-300">{formatCurrency(value)}</span>
@@ -2926,17 +2966,52 @@ const FinancialControl: React.FC = () => {
               </div>
 
               {/* pagamentos realizados */}
-              <div className="glass-card p-6 border border-white/10">
+              <div ref={completedPaymentsSectionRef} className="glass-card p-6 border border-white/10 scroll-mt-4">
                 <h3 className="text-xl font-bold glow-text mb-4">Pagamentos Realizados</h3>
 
-                {completedEntries.length === 0 ? (
+                {totalCompletedCount > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <p className="text-sm text-gray-300">
+                      {activePaymentsMonth === "all"
+                        ? `Todos os meses · ${visibleCompletedEntries.length} pagamento(s)`
+                        : `${activePaymentsMonthLabel} · ${visibleCompletedEntries.length} pagamento(s)`}
+                    </p>
+                    {activePaymentsMonth === "all" ? (
+                      latestMonthYear && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentsMonth(latestMonthYear)}
+                          className="px-3 py-2 rounded-xl border text-sm bg-white/5 text-gray-300 border-white/10 hover:bg-white/10 transition-all"
+                        >
+                          Voltar ao mês mais recente
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentsMonth("all")}
+                        className="px-3 py-2 rounded-xl border text-sm bg-cyan-500/20 text-cyan-100 border-cyan-400/30 hover:bg-cyan-500/30 transition-all"
+                      >
+                        Ver todos os meses
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {visibleCompletedEntries.length === 0 ? (
                   <div className="text-center py-10 text-gray-300">
                     <DollarSign size={48} className="mx-auto mb-4 text-gray-400" />
-                    <p>{urlPatientId ? "Nenhum pagamento realizado para este paciente" : "Nenhum pagamento realizado"}</p>
+                    <p>
+                      {totalCompletedCount > 0 && activePaymentsMonth !== "all"
+                        ? `Nenhum pagamento realizado em ${activePaymentsMonthLabel}`
+                        : urlPatientId
+                          ? "Nenhum pagamento realizado para este paciente"
+                          : "Nenhum pagamento realizado"}
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {completedEntries.map((entry) => {
+                    {visibleCompletedEntries.map((entry) => {
                       if (entry.kind === "manual") {
                         const mp = entry.manual;
                         return (
@@ -3012,7 +3087,7 @@ const FinancialControl: React.FC = () => {
                               </div>
                               {entry.partial && (
                                 <div>
-                                  <span className="text-gray-300">Saldo restante da parcela:</span>
+                                  <span className="text-gray-300">Saldo restante dos procedimentos:</span>
                                   <p className="font-medium text-white">{formatCurrency(remainingOfPartial)}</p>
                                 </div>
                               )}
