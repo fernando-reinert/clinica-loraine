@@ -1,6 +1,7 @@
 // src/services/financial/financialService.ts
 import { supabase } from '../supabase/client';
 import logger from '../../utils/logger';
+import { addMonthsISO } from '../../utils/dateUtils';
 
 // ============================================
 // TIPOS
@@ -538,14 +539,11 @@ export const createFinancialRecord = async (
     const installmentsPayload: any[] = [];
 
     for (let i = 0; i < installmentsConfig.count; i++) {
-      const dueDate = new Date(installmentsConfig.firstPaymentDate);
-      dueDate.setMonth(dueDate.getMonth() + i);
-
       installmentsPayload.push({
         procedure_id: procedureId,
         installment_number: i + 1,
         installment_value: Number(installmentValue.toFixed(2)),
-        due_date: dueDate.toISOString().split('T')[0],
+        due_date: addMonthsISO(installmentsConfig.firstPaymentDate, i),
         status: 'pendente',
         payment_method: installmentsConfig.paymentMethod,
       });
@@ -1310,22 +1308,27 @@ export const getPatientFinancialStatement = async (
       installments.forEach((i) => installmentValueById.set(i.id, Number(i.installment_value ?? 0)))
     );
 
-    ledgerRows.forEach((row) => {
-      const totalPaidForInstallment = ledgerRows
-        .filter((r) => r.installment_id === row.installment_id)
-        .reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
-      const installmentValue = installmentValueById.get(row.installment_id) ?? 0;
+    const paidByInstallment = new Map<string, number>();
+    ledgerRows.forEach((r) => {
+      paidByInstallment.set(r.installment_id, (paidByInstallment.get(r.installment_id) ?? 0) + Number(r.amount ?? 0));
+    });
+
+    // Um pagamento que cobriu várias parcelas vira UMA linha no extrato (ex.: R$ 500, e não 250 + 250).
+    groupLedgerPayments(ledgerRows).forEach((pay) => {
+      const procedureIds = Array.from(new Set(pay.rows.map((r) => r.procedure_id)));
       entries.push({
-        id: `payment-${row.id}`,
-        date: row.payment_date,
+        id: `payment-${pay.rows[0].id}`,
+        date: pay.date,
         kind: 'payment',
         title: 'Pagamento recebido',
-        amount: Number(row.amount),
-        paymentMethod: row.payment_method,
-        feeAmount: Number(row.fee_amount ?? 0),
-        netAmount: Number(row.net_amount ?? 0),
-        procedureId: row.procedure_id,
-        partial: totalPaidForInstallment < installmentValue - 0.01,
+        amount: pay.amount,
+        paymentMethod: pay.paymentMethod,
+        feeAmount: pay.feeAmount,
+        netAmount: pay.netAmount,
+        procedureId: procedureIds.length === 1 ? procedureIds[0] : undefined,
+        partial: pay.rows.some(
+          (r) => (paidByInstallment.get(r.installment_id) ?? 0) < (installmentValueById.get(r.installment_id) ?? 0) - 0.01
+        ),
       });
     });
 
@@ -1763,6 +1766,49 @@ export interface InstallmentPaymentRow {
   net_amount: number;
   created_at: string;
 }
+
+/** Um pagamento registrado pelo usuário, que pode ter sido abatido em várias parcelas (várias linhas no ledger). */
+export interface LedgerPayment {
+  key: string;
+  rows: InstallmentPaymentRow[];
+  /** Dia do pagamento (YYYY-MM-DD). */
+  date: string;
+  paymentMethod: string;
+  /** Valor total que o paciente pagou (soma das linhas). */
+  amount: number;
+  feeAmount: number;
+  netAmount: number;
+}
+
+/**
+ * Junta as linhas do ledger que pertencem a UM mesmo pagamento.
+ * Quando o usuário registra R$ 500 e o valor cobre duas parcelas de R$ 250, o banco grava duas linhas
+ * (uma por parcela) no mesmo instante (mesmo `created_at`). Para exibição, isso é UM pagamento de R$ 500.
+ * Só afeta a exibição: os valores por parcela continuam intactos no banco.
+ */
+export const groupLedgerPayments = (rows: InstallmentPaymentRow[]): LedgerPayment[] => {
+  const groups = new Map<string, InstallmentPaymentRow[]>();
+  rows.forEach((row) => {
+    // Sem created_at não dá para provar que são o mesmo pagamento: fica como linha própria.
+    const key = row.created_at
+      ? `${row.patient_id ?? ''}|${row.payment_date}|${row.payment_method}|${row.created_at}`
+      : `row-${row.id}`;
+    const list = groups.get(key);
+    if (list) list.push(row);
+    else groups.set(key, [row]);
+  });
+
+  const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
+  return Array.from(groups.entries()).map(([key, list]) => ({
+    key,
+    rows: list,
+    date: list[0].payment_date,
+    paymentMethod: list[0].payment_method,
+    amount: list.reduce((s, r) => s + cents(r.amount), 0) / 100,
+    feeAmount: list.reduce((s, r) => s + cents(r.fee_amount), 0) / 100,
+    netAmount: list.reduce((s, r) => s + cents(r.net_amount), 0) / 100,
+  }));
+};
 
 /**
  * Lista o extrato de abatimentos (registerProcedurePayment/registerPatientPayment).
