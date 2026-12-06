@@ -44,6 +44,8 @@ import {
   registerPatientPayment,
   listInstallmentPayments,
   type InstallmentPaymentRow,
+  groupLedgerPayments,
+  type LedgerPayment,
   updatePaymentMethod,
   updateProcedureDate,
   getFeePercent,
@@ -1425,7 +1427,7 @@ const FinancialControl: React.FC = () => {
   // no ledger), tudo ordenado por data — mais recente primeiro.
   type CompletedEntry =
     | { kind: "manual"; date: string; manual: ManualPayment }
-    | { kind: "ledger"; date: string; ledger: InstallmentPaymentRow; partial: boolean }
+    | { kind: "ledger"; date: string; payment: LedgerPayment; partial: boolean }
     | { kind: "legacy"; date: string; installment: Installment };
 
   const completedEntries = useMemo<CompletedEntry[]>(() => {
@@ -1442,11 +1444,14 @@ const FinancialControl: React.FC = () => {
       totalByInstallment.set(p.installment_id, (totalByInstallment.get(p.installment_id) ?? 0) + Number(p.amount ?? 0));
     });
     const valueByInstallment = new Map(installments.map((i) => [i.id, Number(i.installment_value ?? 0)]));
-    const ledgerEntries: CompletedEntry[] = ledgerScoped.map((p) => ({
+    // Um pagamento que cobriu várias parcelas aparece como UMA linha (ex.: R$ 500, e não 250 + 250).
+    const ledgerEntries: CompletedEntry[] = groupLedgerPayments(ledgerScoped).map((pay) => ({
       kind: "ledger",
-      date: p.payment_date,
-      ledger: p,
-      partial: (totalByInstallment.get(p.installment_id) ?? 0) < (valueByInstallment.get(p.installment_id) ?? 0) - 0.01,
+      date: pay.date,
+      payment: pay,
+      partial: pay.rows.some(
+        (r) => (totalByInstallment.get(r.installment_id) ?? 0) < (valueByInstallment.get(r.installment_id) ?? 0) - 0.01
+      ),
     }));
 
     const ledgerInstallmentIds = new Set(installmentPayments.map((p) => p.installment_id));
@@ -2963,23 +2968,32 @@ const FinancialControl: React.FC = () => {
                       }
 
                       if (entry.kind === "ledger") {
-                        const p = entry.ledger;
-                        const procedure = payments.find((pr) => pr.id === p.procedure_id);
-                        const record = financialRecords.find((r) => r.id === p.procedure_id);
-                        const installment = installments.find((i) => i.id === p.installment_id);
+                        const p = entry.payment;
+                        const procedureIds = Array.from(new Set(p.rows.map((r) => r.procedure_id)));
+                        const procedure = payments.find((pr) => pr.id === procedureIds[0]);
+                        const procedureNames = procedureIds.map((pid) => {
+                          const rec = financialRecords.find((r) => r.id === pid);
+                          const proc = payments.find((pr) => pr.id === pid);
+                          return rec ? getProcedureDisplayName(rec) : proc?.procedure_type || "Procedimento";
+                        });
+                        // Saldo que ainda falta nas parcelas deste pagamento que ficaram parciais
+                        const remainingOfPartial = Array.from(new Set(p.rows.map((r) => r.installment_id))).reduce((sum, instId) => {
+                          const inst = installments.find((i) => i.id === instId);
+                          if (!inst) return sum;
+                          const remaining = getInstallmentRemaining(inst);
+                          return inst.status === "pendente" && remaining > 0.01 ? sum + remaining : sum;
+                        }, 0);
                         return (
                           <div
-                            key={`ledger-${p.id}`}
+                            key={`ledger-${p.key}`}
                             className={`glass-card p-4 border ${entry.partial ? "border-cyan-400/20 bg-cyan-500/5" : "border-green-400/20 bg-green-500/10"}`}
                           >
                             <div className="flex justify-between items-start mb-3">
                               <div>
                                 <h4 className="font-semibold text-white">{procedure?.client_name}</h4>
-                                <p className="text-sm text-gray-300">
-                                  {record ? getProcedureDisplayName(record) : procedure?.procedure_type || "Procedimento"}
-                                </p>
+                                <p className="text-sm text-gray-300">{procedureNames.join(" + ")}</p>
                               </div>
-                              <span className="text-lg font-bold text-white">{formatCurrency(Number(p.amount))}</span>
+                              <span className="text-lg font-bold text-white">{formatCurrency(p.amount)}</span>
                             </div>
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                               <div>
@@ -2990,18 +3004,16 @@ const FinancialControl: React.FC = () => {
                               </div>
                               <div>
                                 <span className="text-gray-300">Data do Pagamento:</span>
-                                <p className="font-medium text-white">{formatDate(p.payment_date)}</p>
+                                <p className="font-medium text-white">{formatDate(p.date)}</p>
                               </div>
                               <div>
                                 <span className="text-gray-300">Método:</span>
-                                <p className="font-medium text-white">{getPaymentMethodText(p.payment_method)}</p>
+                                <p className="font-medium text-white">{getPaymentMethodText(p.paymentMethod)}</p>
                               </div>
                               {entry.partial && (
                                 <div>
                                   <span className="text-gray-300">Saldo restante da parcela:</span>
-                                  <p className="font-medium text-white">
-                                    {installment ? formatCurrency(getInstallmentRemaining(installment)) : "—"}
-                                  </p>
+                                  <p className="font-medium text-white">{formatCurrency(remainingOfPartial)}</p>
                                 </div>
                               )}
                             </div>

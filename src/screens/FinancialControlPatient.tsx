@@ -1,5 +1,5 @@
 // src/screens/FinancialControlPatient.tsx - Financeiro dedicado ao paciente (sem abas da clínica)
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   ChevronDown,
@@ -11,7 +11,6 @@ import {
   DollarSign,
   Clock,
   TrendingUp,
-  AlertCircle,
   RefreshCw,
   ArrowLeft,
   PlusCircle,
@@ -27,13 +26,8 @@ import {
   getPatientFinancialSummaryGrossNet,
   getPatientPaidByMonthGrossNet,
   getPatientFinancialStatement,
-  listFeeRules,
-  resolveFeePercentLocal,
-  computeFeeNet,
   round2,
-  todayISO,
   type FinancialRecord,
-  type FeeRuleRow,
   type PatientFinancialSummaryGrossNet,
   type GrossNetBucket,
   type Installment,
@@ -41,7 +35,7 @@ import {
 } from "../services/financial/financialService";
 import { getSupabaseEnvStatus } from "../services/supabase/client";
 import { withRetry, logStructuredError } from "../utils/retryFetch";
-import { formatDateBR } from "../utils/dateUtils";
+import { formatDateBR, toBrDateISO } from "../utils/dateUtils";
 
 const HIDDEN_VALUE = "••••";
 
@@ -90,7 +84,6 @@ export default function FinancialControlPatient() {
   const [summaryGrossNet, setSummaryGrossNet] = useState<PatientFinancialSummaryGrossNet | null>(null);
   const [statement, setStatement] = useState<PatientStatementEntry[]>([]);
   const [paidMonth, setPaidMonth] = useState<GrossNetBucket | null>(null);
-  const [feeRulesCache, setFeeRulesCache] = useState<FeeRuleRow[]>([]);
   const [monthYear, setMonthYear] = useState<string>(() => {
     const t = new Date();
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}`;
@@ -116,11 +109,10 @@ export default function FinancialControlPatient() {
       setError(null);
       if (showFullLoading) setLoading(true);
       try {
-        const [p, rules, tl, summary, stmt] = await withRetry(
+        const [p, tl, summary, stmt] = await withRetry(
           () =>
             Promise.all([
               getPatient(patientId),
-              listFeeRules("infinitypay"),
               getPatientFinancialTimeline(patientId),
               getPatientFinancialSummaryGrossNet(patientId),
               getPatientFinancialStatement(patientId),
@@ -129,7 +121,6 @@ export default function FinancialControlPatient() {
         );
         if (myId !== requestIdRef.current) return;
         if (p) setPatient({ id: p.id, name: p.name, created_at: p.created_at });
-        setFeeRulesCache(rules ?? []);
         setTimeline(tl ?? { records: [] });
         setSummaryGrossNet(summary ?? null);
         setStatement(stmt ?? []);
@@ -197,12 +188,6 @@ export default function FinancialControlPatient() {
     return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
   };
 
-  const todayStr = useMemo(() => todayISO(), []);
-
-  const getFeePercentFromCache = (method: string, installmentsCount: number | undefined): number => {
-    return resolveFeePercentLocal(method, installmentsCount, feeRulesCache);
-  };
-
   const toggleExpanded = (recordId: string) => {
     setExpandedRecords((prev) => {
       const next = new Set(prev);
@@ -266,9 +251,28 @@ export default function FinancialControlPatient() {
     );
   }
 
-  const overdue = summaryGrossNet?.overdue ?? { gross: 0, fee: 0, net: 0, count: 0 };
-  const pending = summaryGrossNet?.pending ?? { gross: 0, fee: 0, net: 0, count: 0 };
-  const paid = paidMonth ?? { gross: 0, fee: 0, net: 0, count: 0 };
+  // "Valor pendente" = tudo o que ainda falta pagar (vencido + a vencer), em valor real (sem taxas).
+  const pendingTotal = round2((summaryGrossNet?.overdue.gross ?? 0) + (summaryGrossNet?.pending.gross ?? 0));
+  const paidInMonth = paidMonth?.gross ?? 0;
+
+  // Extrato completo, agrupado por mês (mês do dia de cada lançamento, fuso de Brasília), do mais recente ao mais antigo.
+  const statementRows: Array<{ type: "month"; key: string; label: string } | { type: "entry"; entry: PatientStatementEntry }> = [];
+  [...statement]
+    .sort((a, b) => toBrDateISO(b.date).localeCompare(toBrDateISO(a.date)))
+    .forEach((entry) => {
+      const key = toBrDateISO(entry.date).slice(0, 7);
+      const last = statementRows[statementRows.length - 1];
+      const lastMonth = last ? (last.type === "month" ? last.key : toBrDateISO(last.entry.date).slice(0, 7)) : null;
+      if (key && key !== lastMonth) {
+        const [y, m] = key.split("-").map(Number);
+        statementRows.push({
+          type: "month",
+          key,
+          label: new Date(y, m - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" }),
+        });
+      }
+      statementRows.push({ type: "entry", entry });
+    });
 
   return (
     <ResponsiveAppLayout title="Financeiro do Paciente" showBack>
@@ -290,37 +294,21 @@ export default function FinancialControlPatient() {
           </button>
         </div>
 
-        {/* 3 chips: EM ATRASO, PENDENTE, PAGO (MÊS) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="glass-card p-4 border border-white/10">
-            <div className="flex items-center gap-2 mb-2">
-              <AlertCircle className="text-red-400" size={20} />
-              <span className="text-sm font-semibold text-red-300">EM ATRASO</span>
-            </div>
-            <p className="text-sm text-gray-400">Bruto / Taxas / Líquido</p>
-            <p className="text-sm font-medium text-white mt-1">
-              {formatCurrency(overdue.gross)} / {formatCurrency(overdue.fee)} / {formatCurrency(overdue.net)}
-            </p>
-          </div>
+        {/* 2 chips: VALOR PENDENTE (tudo que falta pagar) e PAGO (MÊS) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="glass-card p-4 border border-white/10">
             <div className="flex items-center gap-2 mb-2">
               <Clock className="text-yellow-400" size={20} />
-              <span className="text-sm font-semibold text-yellow-300">PENDENTE</span>
+              <span className="text-sm font-semibold text-yellow-300">VALOR PENDENTE</span>
             </div>
-            <p className="text-sm text-gray-400">Bruto / Taxas / Líquido (esperado)</p>
-            <p className="text-sm font-medium text-white mt-1">
-              {formatCurrency(pending.gross)} / {formatCurrency(pending.fee)} / {formatCurrency(pending.net)}
-            </p>
+            <p className="text-2xl font-bold text-white">{formatCurrency(pendingTotal)}</p>
           </div>
           <div className="glass-card p-4 border border-white/10">
             <div className="flex items-center gap-2 mb-2">
               <TrendingUp className="text-green-400" size={20} />
               <span className="text-sm font-semibold text-green-300">PAGO (MÊS SELECIONADO)</span>
             </div>
-            <p className="text-sm text-gray-400">Bruto / Taxas / Líquido</p>
-            <p className="text-sm font-medium text-white mt-1">
-              {formatCurrency(paid.gross)} / {formatCurrency(paid.fee)} / {formatCurrency(paid.net)}
-            </p>
+            <p className="text-2xl font-bold text-white">{formatCurrency(paidInMonth)}</p>
           </div>
         </div>
 
@@ -359,7 +347,7 @@ export default function FinancialControlPatient() {
           </div>
         </div>
 
-        {/* Extrato do paciente: histórico completo, estilo extrato bancário — o que ele fez, o que pagou, quando pagou */}
+        {/* Extrato do paciente: histórico completo, estilo extrato bancário, agrupado por mês — o que ele fez, o que pagou, quando pagou */}
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-white flex items-center gap-2">
             <Wallet size={20} />
@@ -371,7 +359,18 @@ export default function FinancialControlPatient() {
             </div>
           ) : (
             <div className="glass-card border border-white/10 divide-y divide-white/10 overflow-hidden">
-              {statement.map((entry) => {
+              {statementRows.map((row) => {
+                if (row.type === "month") {
+                  return (
+                    <div
+                      key={`month-${row.key}`}
+                      className="px-4 py-2 bg-white/5 text-xs font-semibold uppercase tracking-wide text-gray-300"
+                    >
+                      {row.label}
+                    </div>
+                  );
+                }
+                const entry = row.entry;
                 const isCreated = entry.kind === "procedure_created";
                 const isManual = entry.kind === "manual_payment";
                 const Icon = isCreated ? PlusCircle : isManual ? Wallet : ArrowDownCircle;
@@ -452,11 +451,7 @@ export default function FinancialControlPatient() {
                 const recId = record.id;
                 const isExpanded = expandedRecords.has(recId);
                 const method = record.payment_method || "pix";
-                const instCount = ["credit_card", "infinit_tag"].includes(method) ? (record.total_installments ?? 1) : undefined;
-                const pct = getFeePercentFromCache(method, instCount);
-                const expectedNetTotal = record.total_amount - record.total_amount * (pct / 100);
                 const paidCount = insts.filter((i) => i.status === "pago").length;
-                const overdueCount = insts.filter((i) => i.status === "pendente" && ((i.due_date || "").toString().split("T")[0] || "") < todayStr).length;
 
                 return (
                   <div key={recId} className="border border-white/10 rounded-xl overflow-hidden bg-white/5">
@@ -469,10 +464,10 @@ export default function FinancialControlPatient() {
                         <p className="text-sm text-gray-400">{formatDate(record.created_at)}</p>
                         <p className="font-semibold text-white">{getProcedureDisplayName(record)}</p>
                         <p className="text-sm text-gray-300">
-                          {getPaymentMethodText(method)} · {record.total_installments}x · Bruto: {formatCurrency(record.total_amount)} · Líquido esperado: {formatCurrency(round2(expectedNetTotal))}
+                          {getPaymentMethodText(method)} · {record.total_installments}x · {formatCurrency(record.total_amount)}
                         </p>
                         <p className="text-xs text-gray-400 mt-1">
-                          Pagas {paidCount}/{insts.length} · Atrasadas: {overdueCount}
+                          Pagas {paidCount}/{insts.length}
                         </p>
                       </div>
                       {isExpanded ? <ChevronUp size={20} className="text-gray-400" /> : <ChevronDown size={20} className="text-gray-400" />}
@@ -480,13 +475,8 @@ export default function FinancialControlPatient() {
                     {isExpanded && (
                       <div className="border-t border-white/10 p-4 space-y-2">
                         {insts.map((inst) => {
-                          const dueStr = (inst.due_date || "").toString().split("T")[0];
-                          const isOverdue = inst.status === "pendente" && !!dueStr && dueStr < todayStr;
                           const g = Number(inst.installment_value ?? 0);
                           const payMethod = inst.status === "pago" ? (inst.payment_method ?? method) : method;
-                          const payInstCount = ["credit_card", "infinit_tag"].includes(payMethod) ? (record.total_installments ?? 1) : undefined;
-                          const instPct = getFeePercentFromCache(payMethod, payInstCount);
-                          const { feeAmount, netAmount } = computeFeeNet(g, instPct);
                           return (
                             <div key={inst.id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-white/5 text-sm">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -495,10 +485,9 @@ export default function FinancialControlPatient() {
                                 <span className={`px-2 py-0.5 rounded ${inst.status === "pago" ? "bg-green-500/20 text-green-200" : "bg-yellow-500/20 text-yellow-200"}`}>
                                   {inst.status === "pago" ? "Pago" : "Pendente"}
                                 </span>
-                                {isOverdue && <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-200 text-xs">ATRASADO</span>}
                               </div>
                               <div className="text-gray-300">
-                                Bruto: {formatCurrency(g)} · Taxa: {formatCurrency(feeAmount)} · Líquido: {formatCurrency(netAmount)}
+                                {formatCurrency(g)}
                                 {inst.paid_date && <span className="ml-2 text-gray-400">Pago em {formatDate(inst.paid_date)}</span>}
                                 {inst.status === "pago" && payMethod !== method && (
                                   <span className="ml-2 text-gray-500">· Método: {getPaymentMethodText(payMethod)}</span>
