@@ -7,6 +7,7 @@ import { runSupabaseEnvCheck } from "./utils/supabaseEnvCheck";
 import { SupabaseProvider } from "./contexts/SupabaseContext";
 import { OfflineProvider } from "./contexts/OfflineContext";
 import ProtectedRoute from "./components/ProtectedRoute";
+import UpdateBanner from "./components/UpdateBanner";
 import LoginScreen from "./screens/LoginScreen";
 import DashboardScreen from "./screens/DashboardScreen";
 import PatientsScreen from "./screens/PatientsScreen";
@@ -59,6 +60,7 @@ function App() {
           >
             {/* 🌌 Background Cosmic Fixo */}
             <div className="cosmic-bg"></div>
+            <UpdateBanner />
 
             <div className="min-h-dvh w-full overflow-x-hidden text-white relative min-w-0">
               <Routes>
