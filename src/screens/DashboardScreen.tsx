@@ -3,7 +3,7 @@ import React from 'react'
 import {
   Users, Calendar, Package, Clock, CheckCircle,
   DollarSign, Plus, TrendingUp, Activity, Settings,
-  Wallet, ChevronRight,
+  Wallet, ChevronRight, Landmark,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -132,6 +132,7 @@ const DashboardScreen: React.FC = () => {
     { title: 'Agenda',         icon: Calendar,   gradient: 'from-purple-500 to-pink-500',   path: '/appointments' },
     { title: 'Procedimentos',  icon: Package,    gradient: 'from-orange-500 to-red-500',    path: '/procedures' },
     { title: 'Financeiro',     icon: DollarSign, gradient: 'from-green-500 to-emerald-500', path: '/financial-control' },
+    { title: 'Gestão da Clínica', icon: Landmark, gradient: 'from-sky-500 to-indigo-500', path: '/clinic-finance' },
     { title: 'Monjaro',        icon: Wallet,     gradient: 'from-emerald-500 to-teal-500',  path: '/monjaro' },
   ]
 
@@ -317,7 +318,7 @@ const DashboardScreen: React.FC = () => {
                     bg-white/4 hover:bg-white/8
                     transition-all duration-200 text-left w-full
                     hover:border-indigo-400/35 hover:-translate-y-0.5
-                    ${isLast ? 'col-span-2 sm:col-span-1' : ''}
+                    ${isLast && quickActions.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}
                   `}
                 >
                   <div className={`p-2.5 rounded-xl bg-gradient-to-r ${action.gradient} shadow-md w-fit mb-3 group-hover:scale-105 transition-transform duration-200`}>

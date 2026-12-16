@@ -15,6 +15,7 @@ import ProfileScreen from "./screens/ProfileScreen";
 import NewPatient from "./screens/NewPatient";
 import FinancialControl from "./screens/FinancialControl";
 import FinancialControlPatient from "./screens/FinancialControlPatient";
+import ClinicFinanceScreen from "./screens/ClinicFinanceScreen";
 import MedicalRecordScreen from "./screens/MedicalRecordScreen";
 import GalleryScreen from "./screens/GalleryScreen";
 import PatientGalleryScreen from "./screens/PatientGalleryScreen";
@@ -248,6 +249,14 @@ function App() {
                   element={
                     <ProtectedRoute>
                       <FinancialControl />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/clinic-finance"
+                  element={
+                    <ProtectedRoute>
+                      <ClinicFinanceScreen />
                     </ProtectedRoute>
                   }
                 />

@@ -12,7 +12,8 @@ import {
   Stethoscope,
   ChevronLeft,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  Landmark
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -31,6 +32,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onToggle }) => {
     { icon: Calendar, label: 'Agenda', href: '/appointments' },
     { icon: Stethoscope, label: 'Consultas', href: '/appointments/list' },
     { icon: DollarSign, label: 'Financeiro', href: '/financial-control' },
+    { icon: Landmark, label: 'Gestão da Clínica', href: '/clinic-finance' },
     { icon: FileText, label: 'Prontuários', href: '/clinical-record' },
     { icon: Package, label: 'Catálogo de Procedimentos', href: '/procedures' },
     { icon: Settings, label: 'Configurações', href: '/profile' },
