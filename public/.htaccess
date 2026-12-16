@@ -1,3 +1,11 @@
+# index.html e manifest sempre revalidados: o navegador/app da tela inicial pega a versão nova após um deploy.
+# (Os arquivos em /assets têm hash no nome, então não precisam disso.)
+<IfModule mod_headers.c>
+  <FilesMatch "^(index\.html|manifest\.json)$">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+</IfModule>
+
 Options -MultiViews
 RewriteEngine On
 RewriteCond %{REQUEST_FILENAME} !-f
